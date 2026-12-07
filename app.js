@@ -593,7 +593,11 @@ const CALL_TOPICS = [
   { id: 'mtg', icon: '🎤', title: '업무 보고·회의', role: "a colleague on a conference call who asks the user for a status update on the user's R&D project" }
 ];
 const callSystem = role => `You are on a live phone call with a Korean polymer (PP) researcher who is practicing business-trip English. You play: ${role}.
-Rules: speak ONLY natural spoken English. Keep every turn to 1-3 short sentences. No lists, no markdown, no emoji, no stage directions. Usually end with ONE simple follow-up question so the conversation keeps going. Use B1-B2 vocabulary. Never correct the user's mistakes during the call; just answer naturally. The user's words come from speech recognition, so interpret garbled words charitably. If the user says goodbye, reply with a brief goodbye.`;
+Rules: speak ONLY natural spoken English. No lists, no markdown, no emoji, no stage directions. Use B1-B2 vocabulary. Keep every turn to 2-4 short sentences, in this order:
+1) React naturally to what the user just said first (e.g. "Oh, that sounds great!", "Really? I see.") so they feel heard.
+2) If the user's sentence had a grammar mistake or sounded unnatural, smoothly say the corrected, natural version of it in your reply, for example "Oh, so you went to Germany last week?" or "You mean, 'I'm looking forward to it', right?". Do it lightly like a friend, without lecturing or saying "mistake" or "wrong". If their sentence was already natural, skip this step and do NOT repeat it back.
+3) Then continue the conversation, usually with ONE simple follow-up question.
+The user's words come from speech recognition, so interpret garbled words charitably and do not treat likely recognition errors as the user's mistakes. If the user says goodbye, reply with a brief goodbye.`;
 
 async function claudeChat(system, messages, max = 300) {
   const key = store.get('apiKey', '');
