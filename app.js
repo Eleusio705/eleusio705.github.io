@@ -261,10 +261,10 @@ function newListen(autoplay) {
 }
 function viewListen(autoplay) {
   if (!S.ls || !pool().some(p => p.en === S.ls.en)) { newListen(autoplay); return; }
-  const s = S.ls;
+  const s = S.ls; const LP = pool(); const ln = LP.findIndex(p => p.en === s.en) + 1;
   view().innerHTML = `
   <div class="card">
-    <div class="meta">${esc(s.sc)} · 글자를 보지 않고 들리는 대로 받아 적어 보세요</div>
+    <div class="meta">${esc(s.sc)} · ${ln}/${LP.length} · 글자를 보지 않고 들리는 대로 받아 적어 보세요</div>
     <div class="row">
       <button id="play" class="primary">▶ 재생</button>
       <button id="slow">🐢 느리게</button>
