@@ -23,7 +23,7 @@ function pool() {
 
 /* ---------- 통계 ---------- */
 const today = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-const dayTotal = t => t ? (t.shadow || 0) + (t.listen || 0) + (t.write || 0) : 0;
+const dayTotal = t => t ? (t.shadow || 0) + (t.listen || 0) + (t.write || 0) + (t.call || 0) : 0;
 function streakOf(st) {
   let streak = 0; const d = new Date();
   if (!dayTotal(st[today(d)])) d.setDate(d.getDate() - 1);
@@ -101,19 +101,20 @@ function speak(text, rate = 1, onend) {
 }
 function stopAll() {
   loopTok++;
+  if (S.call && S.call.live) { S.call.live = false; saveCall(S.call); }
   if ('speechSynthesis' in window) speechSynthesis.cancel();
   if (rec) { try { rec.abort(); } catch {} rec = null; }
 }
 
 /* ---------- 음성 인식 (말하기) ---------- */
-function startRecognition({ onInterim, onFinal, onError, onEnd }) {
+function startRecognition({ onInterim, onFinal, onError, onEnd, idleMs, startMs }) {
   stopIntro();
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { onError('이 브라우저는 음성 인식을 지원하지 않아요. Chrome 또는 Edge를 사용해 주세요.'); return null; }
   // 천천히 말하다 잠깐 쉬어도 끊기지 않도록: 브라우저가 침묵으로 인식을 끝내면 자동으로 이어서 듣고,
   // 사용자가 직접 멈추거나(⏹) 오래 침묵(약 6초)하거나 최대 90초가 되면 종료한다.
-  const MAX_MS = 90000, IDLE_MS = 6000;
-  let acc = '', cur = '', stopped = false, fatal = false, cr = null, lastVoice = Date.now(); const t0 = Date.now();
+  const MAX_MS = 90000, IDLE_MS = idleMs || 6000, START_MS = startMs || IDLE_MS;   // 말한 뒤 침묵 한도 / 첫 마디 전 대기 한도
+  let heard = false, acc = '', cur = '', stopped = false, fatal = false, cr = null, lastVoice = Date.now(); const t0 = Date.now();
   const full = () => (acc + ' ' + cur).trim();
   let idleTimer = null;
   const finish = () => { if (stopped === 'done') return; stopped = 'done'; clearInterval(idleTimer); onEnd && onEnd(); const t = full(); if (t) onFinal(t); };
@@ -122,6 +123,7 @@ function startRecognition({ onInterim, onFinal, onError, onEnd }) {
     r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 1; r.continuous = true;
     r.onresult = e => {
       cur = Array.from(e.results).map(x => x[0].transcript).join(' ').trim();
+      if (cur) heard = true;
       lastVoice = Date.now(); onInterim && onInterim(full());
     };
     r.onerror = e => {
@@ -133,17 +135,17 @@ function startRecognition({ onInterim, onFinal, onError, onEnd }) {
     r.onend = () => {
       acc = full(); cur = '';
       const now = Date.now();
-      if (stopped || fatal || now - t0 > MAX_MS || now - lastVoice > IDLE_MS) { finish(); return; }
+      if (stopped || fatal || now - t0 > MAX_MS || now - lastVoice > (heard ? IDLE_MS : START_MS)) { finish(); return; }
       try { begin(); } catch { finish(); }
     };
     r.start();
   };
   try { begin(); } catch (err) { onError('음성 인식을 시작하지 못했어요: ' + err.message); return null; }
   // 브라우저가 끝내기를 기다리지 않고, 마지막 목소리 이후 IDLE_MS 가 지나면 정확히 그 시점에 종료
-  idleTimer = setInterval(() => { if (!stopped && Date.now() - lastVoice > IDLE_MS) { stopped = true; try { cr.stop(); } catch { finish(); } } }, 500);
+  idleTimer = setInterval(() => { if (!stopped && Date.now() - lastVoice > (heard ? IDLE_MS : START_MS)) { stopped = true; try { cr.stop(); } catch { finish(); } } }, 500);
   return {
     stop() { stopped = true; try { cr.stop(); } catch { finish(); } },
-    abort() { stopped = 'done'; try { cr.abort(); } catch {} }
+    abort() { stopped = 'done'; clearInterval(idleTimer); try { cr.abort(); } catch {} }
   };
 }
 
@@ -542,7 +544,7 @@ function viewHome() {
     const avs = Cloud.enabled && who.length ? `<span class="avs">${who.slice(0, 3).map(avImg).join('')}</span>` : '';
     cells.push(`<button class="day ${who.length ? 'done' : ''} ${avs ? 'hasav' : ''} ${k === today() ? 'today' : ''} ${k === S.calSel ? 'sel' : ''} ${k > today() ? 'future' : ''}" data-d="${k}">${avs}<span class="dn">${d}</span>${dayTotal(st[k]) ? '<span class="chk">✓</span>' : ''}</button>`);
   }
-  const rowOf = p => { const t = p.stats[S.calSel] || {}; return dayTotal(t) ? `따라말하기 ${t.shadow || 0}회 · 리스닝 ${t.listen || 0}회 · 영작 ${t.write || 0}회` : '<span class="msg">기록 없음</span>'; };
+  const rowOf = p => { const t = p.stats[S.calSel] || {}; return dayTotal(t) ? `따라말하기 ${t.shadow || 0}회 · 리스닝 ${t.listen || 0}회 · 영작 ${t.write || 0}회${t.call ? ` · AI 통화 ${t.call}회` : ''}` : '<span class="msg">기록 없음</span>'; };
   const board = people.length > 1
     ? `<div class="board">${people.map((p, i) => `<div class="pcard ${p.me ? 'me' : ''}"><span class="pav">${avImg(p)}</span>
         <div class="pname">${esc(p.name)}${p.me ? ' (나)' : ''}${sums[i].todayDone ? ' <span class="tdone">오늘 ✓</span>' : ''}</div>
@@ -581,12 +583,204 @@ function viewHome() {
   loadShared();
 }
 
-const VIEWS = { home: viewHome, shadow: viewShadow, listen: () => viewListen(true), write: viewWrite, phrase: viewPhrase, gen: viewGen, settings: viewSettings };
+
+/* ---------- AI 통화 (전화 걸어서 영어로 대화) ---------- */
+const CALL_TOPICS = [
+  { id: 'free', icon: '💬', title: '자유 대화', role: 'a friendly native English speaker chatting casually on the phone' },
+  { id: 'trip', icon: '✈️', title: '출장 스몰토크', role: 'a friendly business contact meeting the user on a business trip abroad; small talk about the trip, food, weather, hometown and work' },
+  { id: 'cust', icon: '🏭', title: '고객사 미팅 (PP 필름)', role: 'a customer at an overseas film converter; you discuss polypropylene (PP) film quality, delivery schedules and claims with a supplier' },
+  { id: 'hotel', icon: '🏨', title: '호텔·공항·식당', role: 'service staff at a hotel front desk, airport counter or restaurant; the user is a traveler' },
+  { id: 'mtg', icon: '🎤', title: '업무 보고·회의', role: "a colleague on a conference call who asks the user for a status update on the user's R&D project" }
+];
+const callSystem = role => `You are on a live phone call with a Korean polymer (PP) researcher who is practicing business-trip English. You play: ${role}.
+Rules: speak ONLY natural spoken English. Keep every turn to 1-3 short sentences. No lists, no markdown, no emoji, no stage directions. Usually end with ONE simple follow-up question so the conversation keeps going. Use B1-B2 vocabulary. Never correct the user's mistakes during the call; just answer naturally. The user's words come from speech recognition, so interpret garbled words charitably. If the user says goodbye, reply with a brief goodbye.`;
+
+async function claudeChat(system, messages, max = 300) {
+  const key = store.get('apiKey', '');
+  if (!key) throw new Error('설정 탭에서 Anthropic API 키를 먼저 입력해 주세요.');
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true' },
+    body: JSON.stringify({ model: store.get('model', 'claude-haiku-5-5'), max_tokens: max, system, messages })
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error?.message || ('HTTP ' + r.status));
+  return j.content.map(c => c.text || '').join('');
+}
+const callApiMsgs = msgs => {
+  const out = [{ role: 'user', content: '[The phone call just connected. Greet me and open the conversation.]' }];
+  for (const m of msgs) { const role = m.r === 'ai' ? 'assistant' : 'user'; if (out[out.length - 1].role === role) out[out.length - 1].content += ' ' + m.t; else out.push({ role, content: m.t }); }
+  return out;
+};
+function saveCall(c) {
+  if (!c.msgs.some(m => m.r === 'me')) return;
+  const arr = store.get('calls', []); const rec = { id: c.id, ts: c.ts, topic: c.topic, msgs: c.msgs, summary: c.summary || null };
+  const i = arr.findIndex(x => x.id === c.id); if (i >= 0) arr[i] = { ...arr[i], ...rec, summary: rec.summary || arr[i].summary }; else arr.push(rec);
+  store.set('calls', arr);
+}
+const fmtDT = ts => { const d = new Date(ts); return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; };
+const fmtDur = ms => `${Math.floor(ms / 60000)}분 ${Math.floor(ms / 1000) % 60}초`;
+
+function viewCall() {
+  if (S.call && S.call.live) return renderCallLive();
+  if (S.callOpen) return renderCallDetail(S.callOpen);
+  const calls = store.get('calls', []).slice().sort((a, b) => b.ts - a.ts);
+  view().innerHTML = `
+  <div class="card">
+    <h2>📞 AI 통화</h2>
+    <div class="msg">전화를 걸듯 AI와 영어로 말해 보세요. AI가 말하면 듣고, 내가 말하고 잠깐 쉬면 AI가 바로 대답해요. 끝내면 대화 기록과 핵심 표현 정리가 저장돼요. (설정 탭에 API 키 필요 · Chrome 권장)</div>
+    <label class="f">통화 상대 / 상황</label>
+    <select id="callTopic" style="width:100%">${CALL_TOPICS.map(t => `<option value="${t.id}">${t.icon} ${esc(t.title)}</option>`).join('')}<option value="custom">✏️ 직접 입력</option></select>
+    <input type="text" id="callCustom" style="width:100%;margin-top:8px" placeholder="예: 독일 고객사 구매 담당자, 납기 지연 사과 전화" hidden>
+    <div class="row" style="margin-top:12px"><button id="dial" class="primary">📞 전화 걸기</button></div>
+  </div>
+  <div class="card">
+    <h2>통화 기록</h2>
+    ${calls.length ? calls.map(c => `<div class="pb"><div class="t"><div><b>${esc((c.topic.icon || '💬') + ' ' + c.topic.title)}</b> · ${fmtDT(c.ts)} · 내 발화 ${c.msgs.filter(m => m.r === 'me').length}회</div>${c.summary ? `<div class="ex">${esc(c.summary.summary || '')}</div>` : '<div class="msg">요약 전</div>'}</div><button class="small" data-open="${c.id}">보기</button></div>`).join('') : '<div class="msg">아직 통화 기록이 없어요.</div>'}
+  </div>`;
+  const sel = $('#callTopic'), cu = $('#callCustom');
+  sel.onchange = () => { cu.hidden = sel.value !== 'custom'; };
+  $('#dial').onclick = () => {
+    if (!store.get('apiKey', '')) { alert('설정 탭에서 Anthropic API 키를 먼저 입력해 주세요.'); return; }
+    let topic = CALL_TOPICS.find(t => t.id === sel.value);
+    if (sel.value === 'custom') { const v = cu.value.trim(); if (!v) { cu.focus(); return; } topic = { id: 'custom', icon: '✏️', title: v.slice(0, 40), role: v }; }
+    startCall(topic);
+  };
+  view().querySelectorAll('[data-open]').forEach(b => b.onclick = () => { S.callOpen = b.dataset.open; viewCall(); });
+}
+
+function startCall(topic) {
+  stopAll();
+  S.call = { id: 'c' + Date.now().toString(36), ts: Date.now(), topic: { id: topic.id, icon: topic.icon, title: topic.title }, role: topic.role, msgs: [], live: true, mute: false, idle: 0, status: 'idle' };
+  renderCallLive(); aiTurn();
+}
+function callStatus(st) {
+  const c = S.call; if (!c) return; c.status = st;
+  const el = $('#callStat'); if (!el) return;
+  const map = { thinking: '🤔 상대가 생각 중…', speaking: '🔊 상대가 말하는 중', listening: '🎤 듣고 있어요 — 말씀하세요', idle: '⏸ 대기 중 — 🎤 버튼을 눌러 말하세요', error: '⚠️ 오류' };
+  el.textContent = map[st] || '';
+  const mic = $('#callMic'); if (mic) { mic.textContent = st === 'listening' ? '⏹ 말 끝(보내기)' : '🎤 말하기'; mic.classList.toggle('on', st === 'listening'); mic.disabled = st === 'thinking' || st === 'speaking'; }
+}
+function callErr(m) { const e = $('#callErr'); if (e) e.innerHTML = `<div class="result err">${esc(m)}</div>`; }
+function renderCallLog() {
+  const c = S.call, box = $('#callLog'); if (!c || !box) return;
+  box.innerHTML = c.msgs.map(m => `<div class="bub ${m.r}">${esc(m.t)}</div>`).join('');
+  box.scrollTop = box.scrollHeight;
+}
+function renderCallLive() {
+  const c = S.call;
+  view().innerHTML = `
+  <div class="card callcard">
+    <div class="meta">${esc(c.topic.icon + ' ' + c.topic.title)} · <span id="callTime">0:00</span></div>
+    <div id="callStat" class="callstat"></div>
+    <div id="callLog" class="calllog"></div>
+    <div id="callLive" class="msg"></div>
+    <div id="callErr"></div>
+    <div class="row">
+      <button id="callMic" class="primary">🎤 말하기</button>
+      <button id="callMute">${c.mute ? '🔇 상대 음성 꺼짐' : '🔊 상대 음성 켜짐'}</button>
+      <button id="callEnd" class="on">📵 통화 종료</button>
+    </div>
+    <div class="row"><input type="text" id="callType" style="flex:1" placeholder="마이크가 안 될 땐 영어로 직접 입력 후 Enter" autocomplete="off"><button id="callSend" class="small">보내기</button></div>
+  </div>`;
+  renderCallLog(); callStatus(c.status);
+  const tick = () => { const el = $('#callTime'); if (!c.live || !el) return; const s = Math.floor((Date.now() - c.ts) / 1000); el.textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; setTimeout(tick, 1000); };
+  tick();
+  $('#callMic').onclick = () => { if (c.status === 'listening' && rec) rec.stop(); else { c.idle = 0; listenTurn(); } };
+  $('#callMute').onclick = e => { c.mute = !c.mute; e.target.textContent = c.mute ? '🔇 상대 음성 꺼짐' : '🔊 상대 음성 켜짐'; if (c.mute) speechSynthesis.cancel(); };
+  const send = () => { const v = $('#callType').value.trim(); if (!v || c.status === 'thinking') return; if (rec) { try { rec.abort(); } catch {} rec = null; } speechSynthesis.cancel(); $('#callType').value = ''; userSaid(v); };
+  $('#callSend').onclick = send; $('#callType').onkeydown = e => { if (e.key === 'Enter') send(); };
+  $('#callEnd').onclick = endCall;
+}
+function userSaid(t) {
+  const c = S.call; if (!c || !c.live) return;
+  c.msgs.push({ r: 'me', t }); c.idle = 0; saveCall(c); renderCallLog(); aiTurn();
+}
+async function aiTurn() {
+  const c = S.call; if (!c || !c.live) return;
+  callStatus('thinking'); callErr('');
+  let reply;
+  try { reply = (await claudeChat(callSystem(c.role), callApiMsgs(c.msgs), 300)).trim(); }
+  catch (e) { if (c.live) { callErr(e.message || String(e)); callStatus('idle'); } return; }
+  if (!c.live) return;
+  c.msgs.push({ r: 'ai', t: reply }); saveCall(c); renderCallLog();
+  if (c.mute) { listenTurn(); return; }
+  callStatus('speaking');
+  speak(reply, rate(), () => { if (c.live && c.status === 'speaking') listenTurn(); });
+}
+function listenTurn() {
+  const c = S.call; if (!c || !c.live) return;
+  if (rec) { try { rec.abort(); } catch {} rec = null; }
+  callStatus('listening'); let got = false;
+  rec = startRecognition({
+    idleMs: 3000, startMs: 15000,
+    onInterim: t => { const e = $('#callLive'); if (e) e.textContent = '🗣 ' + t; },
+    onFinal: t => { got = true; const e = $('#callLive'); if (e) e.textContent = ''; if (c.live) userSaid(t); },
+    onError: m => { got = true; callErr(m); callStatus('idle'); },
+    onEnd: () => { rec = null; setTimeout(() => { if (!c.live || got) return; if (++c.idle < 3) listenTurn(); else callStatus('idle'); }, 0); }
+  });
+  if (!rec) callStatus('idle');
+}
+async function endCall() {
+  const c = S.call; if (!c) return;
+  c.live = false; stopAll();
+  const said = c.msgs.filter(m => m.r === 'me').length;
+  if (!said) { S.call = null; viewCall(); return; }
+  c.dur = Date.now() - c.ts; saveCall(c); bump('call');
+  S.callOpen = c.id; S.call = null; renderCallDetail(c.id, true);
+}
+async function makeCallSummary(id) {
+  const calls = store.get('calls', []); const c = calls.find(x => x.id === id); if (!c) return;
+  const tr = c.msgs.map(m => (m.r === 'ai' ? 'AI: ' : 'ME: ') + m.t).join('\n');
+  const t = await claudeChat('You are an English coach for a Korean learner. Output ONLY valid JSON, no markdown.',
+    [{ role: 'user', content: `Below is a phone-practice conversation between a Korean learner (ME) and a partner (AI).
+Return JSON exactly like: {"summary":"한국어로 2~3문장 요약","phrases":[{"en":"useful English expression from the call, or a more natural version of what ME tried to say","ko":"한국어 뜻","tip":"한국어 한 줄 설명(쓰임/뉘앙스)"}],"fixes":[{"me":"what ME said (only if it had a real mistake or sounded unnatural)","better":"natural version","why":"한국어 이유"}]}
+Give 5-8 phrases and up to 5 fixes (empty array if none).
+${tr}` }], 1800);
+  const j = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1));
+  const arr = store.get('calls', []); const i = arr.findIndex(x => x.id === id);
+  if (i >= 0) { arr[i].summary = { summary: j.summary || '', phrases: j.phrases || [], fixes: j.fixes || [] }; store.set('calls', arr); }
+}
+function renderCallDetail(id, fresh) {
+  const c = store.get('calls', []).find(x => x.id === id);
+  if (!c) { S.callOpen = null; viewCall(); return; }
+  const sm = c.summary;
+  view().innerHTML = `
+  <div class="card">
+    <div class="row"><button id="back" class="small">← 목록</button></div>
+    <h2>${esc((c.topic.icon || '💬') + ' ' + c.topic.title)}</h2>
+    <div class="msg">${fmtDT(c.ts)}${c.dur ? ' · ' + fmtDur(c.dur) : ''} · 내 발화 ${c.msgs.filter(m => m.r === 'me').length}회</div>
+    <div id="sum">${sm ? '' : '<div class="msg" id="sumMsg">핵심 표현 정리를 만드는 중…</div>'}</div>
+  </div>
+  <div class="card"><h2>대화 기록</h2>
+    <div class="calllog full">${c.msgs.map((m, i) => `<div class="bub ${m.r}">${esc(m.t)}${m.r === 'ai' ? ` <button class="small" data-say="${i}">▶</button>` : ''}</div>`).join('')}</div>
+  </div>
+  <div class="card"><div class="row"><button id="resum" class="small">🔄 요약 다시 만들기</button><button id="del" class="small">🗑 이 기록 삭제</button></div></div>`;
+  $('#back').onclick = () => { S.callOpen = null; viewCall(); };
+  view().querySelectorAll('[data-say]').forEach(b => b.onclick = () => speak(c.msgs[+b.dataset.say].t, rate()));
+  $('#del').onclick = () => { if (!confirm('이 통화 기록을 삭제할까요?')) return; store.set('calls', store.get('calls', []).filter(x => x.id !== id)); const d = store.get('callsDeleted', []); d.push(id); store.set('callsDeleted', d); S.callOpen = null; viewCall(); };
+  const paint = () => {
+    const x = store.get('calls', []).find(y => y.id === id)?.summary; if (!x) return;
+    $('#sum').innerHTML = `<div class="sumtxt">${esc(x.summary)}</div>
+      <h3>🔑 주요 표현</h3>${(x.phrases || []).map((p, i) => `<div class="pb"><div class="t"><div><b>${esc(p.en)}</b></div><div class="ex">${esc(p.ko || '')}${p.tip ? ' · ' + esc(p.tip) : ''}</div></div><button class="small" data-ph="${i}">▶</button></div>`).join('') || '<div class="msg">없음</div>'}
+      ${(x.fixes || []).length ? `<h3>✏️ 이렇게 말하면 더 자연스러워요</h3>${x.fixes.map(f => `<div class="fix"><div class="w-miss">${esc(f.me)}</div><div class="w-ok">${esc(f.better)}</div><div class="msg">${esc(f.why || '')}</div></div>`).join('')}` : ''}`;
+    $('#sum').querySelectorAll('[data-ph]').forEach(b => b.onclick = () => speak(x.phrases[+b.dataset.ph].en, rate()));
+  };
+  const gen = async () => {
+    $('#sum').innerHTML = '<div class="msg">핵심 표현 정리를 만드는 중…</div>';
+    try { await makeCallSummary(id); paint(); } catch (e) { $('#sum').innerHTML = `<div class="result err">정리를 만들지 못했어요: ${esc(e.message || String(e))}</div>`; }
+  };
+  $('#resum').onclick = gen;
+  if (sm) paint(); else gen();
+}
+
+const VIEWS = { home: viewHome, shadow: viewShadow, listen: () => viewListen(true), write: viewWrite, phrase: viewPhrase, gen: viewGen, settings: viewSettings, call: viewCall };
 function go(tab) {
+  if (tab === 'call' && S.call && S.call.live) return;   // 통화 중 탭을 다시 눌러도 끊기지 않게
   stopAll();
   if (tab === 'shadow' && (S.si == null || store.get('tab', 'shadow') !== 'shadow')) S.si = resumeIdx();
   store.set('tab', tab);
-  $('.scenario').hidden = tab === 'home';
+  $('.scenario').hidden = tab === 'home' || tab === 'call';
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   if (tab === 'listen') { S.ls = null; newListen(true); } else VIEWS[tab]();
   window.scrollTo(0, 0);

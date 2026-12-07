@@ -2,7 +2,7 @@
 (() => {
 'use strict';
 const cfg = window.APP_CONFIG || {};
-const KEYS = ['stats', 'scores', 'cards', 'custom', 'customDeleted'];   // 서버와 동기화하는 항목
+const KEYS = ['stats', 'scores', 'cards', 'custom', 'customDeleted', 'calls', 'callsDeleted'];   // 서버와 동기화하는 항목
 const L = k => { try { return JSON.parse(localStorage.getItem('ec:' + k)); } catch { return null; } };
 const W = (k, v) => localStorage.setItem('ec:' + k, JSON.stringify(v));
 
@@ -26,9 +26,17 @@ function mergeData(a, b) {
   const cm = new Map();
   for (const c of [...(b.custom || []), ...(a.custom || [])]) if (c && c.id && !del.has(c.id)) cm.set(c.id, c);
   out.custom = [...cm.values()];
+  const cdel = new Set([...(a.callsDeleted || []), ...(b.callsDeleted || [])]); out.callsDeleted = [...cdel];
+  const cl = new Map();
+  for (const c of [...(a.calls || []), ...(b.calls || [])]) {
+    if (!c || !c.id || cdel.has(c.id)) continue;
+    const o = cl.get(c.id), n = (c.msgs || []).length, on = o ? (o.msgs || []).length : -1;
+    if (!o || n > on || (n === on && c.summary && !o.summary)) cl.set(c.id, c);
+  }
+  out.calls = [...cl.values()].sort((x, y) => x.ts - y.ts);
   return out;
 }
-const gather = () => ({ stats: L('stats') || {}, scores: L('scores') || {}, cards: L('cards') || {}, custom: L('custom') || [], customDeleted: L('customDeleted') || [] });
+const gather = () => ({ stats: L('stats') || {}, scores: L('scores') || {}, cards: L('cards') || {}, custom: L('custom') || [], customDeleted: L('customDeleted') || [], calls: L('calls') || [], callsDeleted: L('callsDeleted') || [] });
 const scatter = m => KEYS.forEach(k => W(k, m[k]));
 const metaName = u => (u && u.user_metadata && (u.user_metadata.name || u.user_metadata.nickname || u.user_metadata.preferred_username || u.user_metadata.full_name)) || '';
 

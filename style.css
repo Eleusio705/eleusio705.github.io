@@ -147,3 +147,14 @@ body.gated{overflow:hidden}
 .kakao{width:100%;background:#fee500;border-color:#fee500;color:#191919;font-weight:700;font-size:16px;padding:13px;display:flex;align-items:center;justify-content:center;gap:8px}
 .kakao:hover{background:#f2da00}
 .linkbtn{border:0;background:none;color:var(--sub);font-size:13px;text-decoration:underline;margin-top:14px;min-height:0}
+
+/* ---------- AI 통화 ---------- */
+.callstat{font-size:16px;font-weight:600;margin:8px 0;color:var(--accent)}
+.calllog{max-height:46vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:6px 2px;margin-bottom:8px}
+.calllog.full{max-height:none}
+.bub{max-width:85%;padding:9px 13px;border-radius:16px;font-size:15px;line-height:1.45;word-break:break-word}
+.bub.ai{align-self:flex-start;background:#eef3ff;border-bottom-left-radius:4px}
+.bub.me{align-self:flex-end;background:var(--accent);color:#fff;border-bottom-right-radius:4px}
+.sumtxt{margin:10px 0;font-size:15px}
+.fix{margin:8px 0;padding:8px 10px;border:1px solid var(--line);border-radius:10px}
+.callcard input[type=text]{min-width:0}
