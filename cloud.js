@@ -73,6 +73,7 @@ const Cloud = {
         localStorage.setItem('ec:approvedFor', user.id);
         localStorage.setItem('ec:nick', nickname || '');
         localStorage.setItem('ec:avatar', this.avatar);
+        this.syncProfile();   // 다른 사용자에게 보일 닉네임·프로필 사진 갱신 (실패해도 무시)
         return { status: 'ready' };
       }
       localStorage.removeItem('ec:approvedFor');
@@ -96,7 +97,7 @@ const Cloud = {
   },
   async signOut() {
     try { await sb.auth.signOut(); } catch { /* 무시 */ }
-    ['approvedFor', 'nick', 'avatar'].forEach(k => localStorage.removeItem('ec:' + k));
+    ['approvedFor', 'nick', 'avatar', 'shared'].forEach(k => localStorage.removeItem('ec:' + k));
     location.reload();
   },
 
@@ -124,6 +125,23 @@ const Cloud = {
     }
   },
   schedulePush() { if (!sb || !user) return; clearTimeout(timer); timer = setTimeout(() => this.sync(), 2000); },
+
+  // 내 닉네임·카카오 프로필 사진을 서버 프로필에 저장 (함께 쓰는 사람에게 보이도록)
+  async syncProfile() {
+    if (!sb || !user) return;
+    try { await sb.rpc('set_my_profile', { p_nickname: nickname || '', p_avatar: this.avatar || '' }); } catch { /* 무시 */ }
+  },
+
+  // 승인된 사용자들의 날짜별 연습 횟수 (점수·복습 카드 등은 공유되지 않음)
+  async shared() {
+    if (!sb || !user) return [];
+    const { data, error } = await sb.rpc('get_shared_stats');
+    if (error) throw error;
+    const rows = Array.isArray(data) ? data : [];
+    try { localStorage.setItem('ec:shared', JSON.stringify(rows)); } catch { /* 용량 초과 등 무시 */ }
+    return rows;
+  },
+  sharedCached() { return L('shared') || []; },
 
   // 진도 초기화: 서버에도 비운 상태를 덮어씀 (직접 만든 시나리오는 유지)
   async resetRemote() {

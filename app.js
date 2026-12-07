@@ -428,34 +428,65 @@ function viewSettings() {
 }
 
 /* ---------- 홈 (달력) ---------- */
+/* ---------- 홈(함께 쓰는 달력) ---------- */
+// 달력·점수판에 보일 사람들: 나(내 기기 기록) + 함께 쓰는 사람들(서버에서 받은 날짜별 횟수)
+function homePeople() {
+  const meId = Cloud.user && Cloud.user.id;
+  const me = { id: meId || 'me', name: (Cloud.enabled && Cloud.nickname) || '나', avatar: Cloud.enabled ? Cloud.avatar : '', stats: store.get('stats', {}), me: true };
+  const others = Cloud.enabled ? (S.shared || []).filter(r => r.user_id !== meId).map(r => ({
+    id: r.user_id, name: r.nickname || '친구', avatar: (r.avatar_url || '').replace(/^http:\/\//, 'https://'), stats: r.stats || {}, me: false
+  })) : [];
+  return [me, ...others];
+}
+const avImg = p => p.avatar
+  ? `<img src="${esc(p.avatar)}" alt="" data-i="${esc((p.name || '?').trim().charAt(0))}" referrerpolicy="no-referrer" draggable="false">`
+  : `<span class="ini">${esc((p.name || '?').trim().charAt(0))}</span>`;
+async function loadShared() {
+  if (!Cloud.enabled || S.sharedBusy || (S.sharedAt && Date.now() - S.sharedAt < 30000)) return;
+  S.sharedBusy = true;
+  try {
+    const rows = await Cloud.shared(), j = JSON.stringify(rows);
+    S.sharedAt = Date.now();
+    if (j !== S.sharedJson) { S.sharedJson = j; S.shared = rows; if (store.get('tab', 'home') === 'home') viewHome(); }
+  } catch { /* 오프라인 등: 마지막으로 받은 값을 계속 사용 */ }
+  finally { S.sharedBusy = false; }
+}
 function viewHome() {
-  const st = store.get('stats', {});
+  if (Cloud.enabled && !S.shared) S.shared = Cloud.sharedCached();
+  const people = homePeople(), me = people[0], st = me.stats;
   const now = new Date();
   S.cal = S.cal || { y: now.getFullYear(), m: now.getMonth() };
   S.calSel = S.calSel || today();
   const { y, m } = S.cal;
   const lead = new Date(y, m, 1).getDay(), days = new Date(y, m + 1, 0).getDate();
   const key = d => today(new Date(y, m, d));
-  let monthDays = 0, monthCount = 0;
-  for (let d = 1; d <= days; d++) { const n = dayTotal(st[key(d)]); if (n) { monthDays++; monthCount += n; } }
-  const allDays = Object.keys(st).filter(k => dayTotal(st[k])).length;
+  const sumOf = p => {
+    let month = 0, count = 0;
+    for (let d = 1; d <= days; d++) { const n = dayTotal(p.stats[key(d)]); if (n) { month++; count += n; } }
+    return { streak: streakOf(p.stats), month, count, all: Object.keys(p.stats).filter(k => dayTotal(p.stats[k])).length, todayDone: !!dayTotal(p.stats[today()]) };
+  };
+  const sums = people.map(sumOf), mine = sums[0];
   const cells = [];
   for (let i = 0; i < lead; i++) cells.push('<span class="day blank"></span>');
   for (let d = 1; d <= days; d++) {
-    const k = key(d), n = dayTotal(st[k]);
-    const av = n && Cloud.enabled && Cloud.avatar ? `<img class="av" src="${esc(Cloud.avatar)}" alt="" referrerpolicy="no-referrer" draggable="false">` : '';
-    cells.push(`<button class="day ${n ? 'done' : ''} ${av ? 'hasav' : ''} ${k === today() ? 'today' : ''} ${k === S.calSel ? 'sel' : ''} ${k > today() ? 'future' : ''}" data-d="${k}">${av}<span class="dn">${d}</span>${n ? '<span class="chk">✓</span>' : ''}</button>`);
+    const k = key(d), who = people.filter(p => dayTotal(p.stats[k]));
+    const avs = Cloud.enabled && who.length ? `<span class="avs">${who.slice(0, 3).map(avImg).join('')}</span>` : '';
+    cells.push(`<button class="day ${who.length ? 'done' : ''} ${avs ? 'hasav' : ''} ${k === today() ? 'today' : ''} ${k === S.calSel ? 'sel' : ''} ${k > today() ? 'future' : ''}" data-d="${k}">${avs}<span class="dn">${d}</span>${dayTotal(st[k]) ? '<span class="chk">✓</span>' : ''}</button>`);
   }
-  const sel = st[S.calSel] || {};
-  const selN = dayTotal(sel);
+  const rowOf = p => { const t = p.stats[S.calSel] || {}; return dayTotal(t) ? `따라말하기 ${t.shadow || 0}회 · 리스닝 ${t.listen || 0}회 · 영작 ${t.write || 0}회` : '<span class="msg">기록 없음</span>'; };
+  const board = people.length > 1
+    ? `<div class="board">${people.map((p, i) => `<div class="pcard ${p.me ? 'me' : ''}"><span class="pav">${avImg(p)}</span>
+        <div class="pname">${esc(p.name)}${p.me ? ' (나)' : ''}${sums[i].todayDone ? ' <span class="tdone">오늘 ✓</span>' : ''}</div>
+        <div class="pnums"><div><b>${sums[i].streak}</b><span>연속</span></div><div><b>${sums[i].month}</b><span>이번 달</span></div><div><b>${sums[i].all}</b><span>전체</span></div></div></div>`).join('')}</div>`
+    : `<div class="homesum">
+        <div><b>${mine.streak}</b><span>연속 일수</span></div>
+        <div><b>${mine.month}</b><span>이번 달 공부한 날</span></div>
+        <div><b>${mine.all}</b><span>전체 공부한 날</span></div>
+      </div>`;
   view().innerHTML = `
   <div class="card">
     ${Cloud.enabled && Cloud.nickname ? `<div class="msg" style="margin-bottom:10px">${esc(Cloud.nickname)}님, 오늘도 한 문장!</div>` : ''}
-    <div class="homesum">
-      <div><b>${streakOf(st)}</b><span>연속 일수</span></div>
-      <div><b>${monthDays}</b><span>이번 달 공부한 날</span></div>
-      <div><b>${allDays}</b><span>전체 공부한 날</span></div>
-    </div>
+    ${board}
     <div class="calhead">
       <button id="prevM" class="small">‹</button>
       <h2>${y}년 ${m + 1}월</h2>
@@ -467,20 +498,20 @@ function viewHome() {
       ${cells.join('')}
     </div>
     <div class="daydetail">
-      <b>${esc(S.calSel.replace(/-/g, '.'))}</b> ·
-      ${selN ? `따라말하기 ${sel.shadow || 0}회 · 리스닝 ${sel.listen || 0}회 · 영작 ${sel.write || 0}회` : '<span class="msg">연습 기록이 없어요</span>'}
-      ${monthCount ? `<div class="msg">이번 달 총 ${monthCount}회 연습</div>` : ''}
+      <b>${esc(S.calSel.replace(/-/g, '.'))}</b>
+      ${people.length > 1 ? people.map(p => `<div class="drow"><b>${esc(p.name)}</b> · ${rowOf(p)}</div>`).join('') : ' · ' + rowOf(me)}
+      ${mine.count ? `<div class="msg">이번 달 총 ${mine.count}회 연습</div>` : ''}
     </div>
   </div>`;
   const shift = d => { const t = new Date(y, m + d, 1); S.cal = { y: t.getFullYear(), m: t.getMonth() }; viewHome(); };
   $('#prevM').onclick = () => shift(-1); $('#nextM').onclick = () => shift(1);
   $('#todayM').onclick = () => { S.cal = null; S.calSel = today(); viewHome(); };
   document.querySelectorAll('.day[data-d]').forEach(b => b.onclick = () => { S.calSel = b.dataset.d; viewHome(); });
-  // 사진을 못 불러오면 기존 ✓ 표시로 대체
-  document.querySelectorAll('.day img.av').forEach(im => im.onerror = () => { im.parentElement.classList.remove('hasav'); im.remove(); });
+  // 사진을 못 불러오면 이름 첫 글자로 대체
+  document.querySelectorAll('.avs img, .pav img').forEach(im => im.onerror = () => { const s = document.createElement('span'); s.className = 'ini'; s.textContent = im.dataset.i || '?'; im.replaceWith(s); });
+  loadShared();
 }
 
-/* ---------- 라우팅 ---------- */
 const VIEWS = { home: viewHome, shadow: viewShadow, listen: () => viewListen(true), write: viewWrite, phrase: viewPhrase, gen: viewGen, settings: viewSettings };
 function go(tab) {
   stopAll(); store.set('tab', tab);
@@ -529,7 +560,11 @@ function startApp() {
   if (Cloud.enabled) {
     Cloud.onChange = () => { renderStats(); renderMe(); if (store.get('tab', 'home') === 'home') viewHome(); };
     Cloud.sync();
-    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') Cloud.sync(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') return;
+      // 앱을 다시 열 때: 내 기록 동기화 후, 함께 쓰는 사람의 최신 기록도 받아옴
+      Cloud.sync().then(() => { S.sharedAt = 0; if (store.get('tab', 'home') === 'home') viewHome(); });
+    });
   }
 }
 function showGate(st) {
