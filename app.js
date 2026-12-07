@@ -110,20 +110,38 @@ function startRecognition({ onInterim, onFinal, onError, onEnd }) {
   stopIntro();
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { onError('이 브라우저는 음성 인식을 지원하지 않아요. Chrome 또는 Edge를 사용해 주세요.'); return null; }
-  const r = new SR();
-  r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 1;
-  let text = '';
-  r.onresult = e => {
-    text = Array.from(e.results).map(x => x[0].transcript).join(' ').trim();
-    onInterim && onInterim(text);
+  // 천천히 말하다 잠깐 쉬어도 끊기지 않도록: 브라우저가 침묵으로 인식을 끝내면 자동으로 이어서 듣고,
+  // 사용자가 직접 멈추거나(⏹) 오래 침묵(약 12초)하거나 최대 90초가 되면 종료한다.
+  const MAX_MS = 90000, IDLE_MS = 12000;
+  let acc = '', cur = '', stopped = false, fatal = false, cr = null, lastVoice = Date.now(); const t0 = Date.now();
+  const full = () => (acc + ' ' + cur).trim();
+  const finish = () => { if (stopped === 'done') return; stopped = 'done'; onEnd && onEnd(); const t = full(); if (t) onFinal(t); };
+  const begin = () => {
+    const r = new SR(); cr = r;
+    r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 1; r.continuous = true;
+    r.onresult = e => {
+      cur = Array.from(e.results).map(x => x[0].transcript).join(' ').trim();
+      lastVoice = Date.now(); onInterim && onInterim(full());
+    };
+    r.onerror = e => {
+      if (e.error === 'aborted') return;
+      if (e.error === 'no-speech') return;   // 침묵: onend 에서 이어 듣기/종료 판단
+      const m = { 'not-allowed': '마이크 권한이 필요해요. 주소창의 마이크 아이콘에서 허용해 주세요. (file:// 로 열었다면 README의 실행 방법대로 localhost로 열어 보세요)', 'audio-capture': '마이크를 찾을 수 없어요.' };
+      fatal = true; onError(m[e.error] || '음성 인식 오류: ' + e.error);
+    };
+    r.onend = () => {
+      acc = full(); cur = '';
+      const now = Date.now();
+      if (stopped || fatal || now - t0 > MAX_MS || now - lastVoice > IDLE_MS) { finish(); return; }
+      try { begin(); } catch { finish(); }
+    };
+    r.start();
   };
-  r.onerror = e => {
-    const m = { 'not-allowed': '마이크 권한이 필요해요. 주소창의 마이크 아이콘에서 허용해 주세요. (file:// 로 열었다면 README의 실행 방법대로 localhost로 열어 보세요)', 'no-speech': '음성이 들리지 않았어요. 다시 시도해 주세요.', 'audio-capture': '마이크를 찾을 수 없어요.' };
-    if (e.error !== 'aborted') onError(m[e.error] || '음성 인식 오류: ' + e.error);
+  try { begin(); } catch (err) { onError('음성 인식을 시작하지 못했어요: ' + err.message); return null; }
+  return {
+    stop() { stopped = true; try { cr.stop(); } catch { finish(); } },
+    abort() { stopped = 'done'; try { cr.abort(); } catch {} }
   };
-  r.onend = () => { onEnd && onEnd(); if (text) onFinal(text); };
-  try { r.start(); } catch (err) { onError('음성 인식을 시작하지 못했어요: ' + err.message); return null; }
-  return r;
 }
 
 /* ---------- 단어 비교 ---------- */
