@@ -301,10 +301,10 @@ function viewListen(autoplay) {
 function newWrite() { const P = pool(); S.ws = P[Math.floor(Math.random() * P.length)]; viewWrite(); }
 function viewWrite() {
   if (!S.ws || !pool().some(p => p.en === S.ws.en)) { newWrite(); return; }
-  const s = S.ws;
+  const s = S.ws; const WP = pool(); const wn = WP.findIndex(p => p.en === s.en) + 1;
   view().innerHTML = `
   <div class="card">
-    <div class="meta">${esc(s.sc)} · 한국어를 영어로 말하듯 써 보세요</div>
+    <div class="meta">${esc(s.sc)} · ${wn}/${WP.length} · 한국어를 영어로 말하듯 써 보세요</div>
     <div class="ko big">${esc(s.ko)}</div>
     <textarea id="ans" placeholder="영어로 작성하세요" autocomplete="off" spellcheck="false"></textarea>
     <div class="row">
