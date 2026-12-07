@@ -1,0 +1,563 @@
+(() => {
+'use strict';
+const Cloud = window.Cloud;
+const $ = (s, el = document) => el.querySelector(s);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const store = {
+  get(k, d) { try { const v = JSON.parse(localStorage.getItem('ec:' + k)); return v ?? d; } catch { return d; } },
+  set(k, v) { localStorage.setItem('ec:' + k, JSON.stringify(v)); if (Cloud.enabled && Cloud.keys.includes(k)) Cloud.schedulePush(); }
+};
+const S = {};            // 화면 상태
+let rec = null;          // 음성 인식 객체
+let loopTok = 0;         // 연속 재생 토큰
+
+/* ---------- 데이터 ---------- */
+const scenarios = () => [...window.BUILTIN_SCENARIOS, ...store.get('custom', [])];
+function pool() {
+  const sid = store.get('sid', 'all');
+  const all = scenarios();
+  const list = sid === 'all' ? all : all.filter(s => s.id === sid);
+  const src = list.length ? list : all;
+  return src.flatMap(sc => sc.sentences.map(x => ({ ...x, sc: sc.title })));
+}
+
+/* ---------- 통계 ---------- */
+const today = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const dayTotal = t => t ? (t.shadow || 0) + (t.listen || 0) + (t.write || 0) : 0;
+function streakOf(st) {
+  let streak = 0; const d = new Date();
+  if (!dayTotal(st[today(d)])) d.setDate(d.getDate() - 1);
+  while (dayTotal(st[today(d)])) { streak++; d.setDate(d.getDate() - 1); }
+  return streak;
+}
+function bump(kind) {
+  const st = store.get('stats', {}); const d = today();
+  st[d] = st[d] || {}; st[d][kind] = (st[d][kind] || 0) + 1;
+  store.set('stats', st); renderStats();
+}
+function renderStats() {
+  const st = store.get('stats', {});
+  $('#stats').textContent = `오늘 ${dayTotal(st[today()])}회 · 연속 ${streakOf(st)}일`;
+}
+
+/* ---------- 음성 합성 (듣기) ---------- */
+let voices = [];
+// macOS의 효과음용(속삭임·로봇 등) 목소리는 제외
+const NOVELTY = /whisper|bad news|good news|bells|boing|bubbles|cellos|jester|organ|superstar|trinoids|wobble|zarvox|albert|fred|junior|kathy|ralph|hysterical|deranged|princess|grandma|grandpa|eddy|flo|reed|rocko|sandy|shelley|nicky/i;
+// 자연스러운 목소리 우선순위 (앞일수록 우선)
+const PREFERRED = [/google us english/i, /premium|enhanced|natural/i, /^ava\b/i, /^samantha/i, /^allison/i, /^zoe/i, /^evan/i, /^tom\b/i, /^alex/i, /^daniel/i, /^karen/i, /^moira/i];
+function loadVoices() { voices = speechSynthesis.getVoices().filter(v => v.lang.startsWith('en') && !NOVELTY.test(v.name)); }
+function bestVoice() {
+  const saved = voices.find(v => v.name === store.get('voice', ''));
+  if (saved) return saved;
+  for (const re of PREFERRED) { const v = voices.find(v => re.test(v.name) && v.lang.startsWith('en-US')) || voices.find(v => re.test(v.name)); if (v) return v; }
+  return voices.find(v => v.lang === 'en-US') || voices[0];
+}
+if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+function speak(text, rate = 1, onend) {
+  if (!('speechSynthesis' in window)) { alert('이 브라우저는 음성 합성을 지원하지 않아요. Chrome을 사용해 주세요.'); return; }
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'en-US';
+  const v = bestVoice();
+  if (v) { u.voice = v; u.lang = v.lang; }
+  u.rate = rate; u.volume = 1; u.pitch = 1;
+  if (onend) u.onend = onend;
+  speechSynthesis.speak(u);
+}
+function stopAll() {
+  loopTok++;
+  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if (rec) { try { rec.abort(); } catch {} rec = null; }
+}
+
+/* ---------- 음성 인식 (말하기) ---------- */
+function startRecognition({ onInterim, onFinal, onError, onEnd }) {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { onError('이 브라우저는 음성 인식을 지원하지 않아요. Chrome 또는 Edge를 사용해 주세요.'); return null; }
+  const r = new SR();
+  r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 1;
+  let text = '';
+  r.onresult = e => {
+    text = Array.from(e.results).map(x => x[0].transcript).join(' ').trim();
+    onInterim && onInterim(text);
+  };
+  r.onerror = e => {
+    const m = { 'not-allowed': '마이크 권한이 필요해요. 주소창의 마이크 아이콘에서 허용해 주세요. (file:// 로 열었다면 README의 실행 방법대로 localhost로 열어 보세요)', 'no-speech': '음성이 들리지 않았어요. 다시 시도해 주세요.', 'audio-capture': '마이크를 찾을 수 없어요.' };
+    if (e.error !== 'aborted') onError(m[e.error] || '음성 인식 오류: ' + e.error);
+  };
+  r.onend = () => { onEnd && onEnd(); if (text) onFinal(text); };
+  try { r.start(); } catch (err) { onError('음성 인식을 시작하지 못했어요: ' + err.message); return null; }
+  return r;
+}
+
+/* ---------- 단어 비교 ---------- */
+function tokens(s) {
+  return s.split(/\s+/).filter(Boolean)
+    .map(w => ({ raw: w, n: w.toLowerCase().replace(/[’‘]/g, "'").replace(/[^a-z0-9']/g, '') }))
+    .filter(x => x.n);
+}
+function compare(target, said) {
+  const a = tokens(target), b = tokens(said);
+  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--)
+    for (let j = b.length - 1; j >= 0; j--)
+      dp[i][j] = a[i].n === b[j].n ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+  const ops = []; const extra = []; let i = 0, j = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i].n === b[j].n) { ops.push({ w: a[i].raw, ok: true }); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) { ops.push({ w: a[i].raw, ok: false }); i++; }
+    else { extra.push(b[j].raw); j++; }
+  }
+  while (i < a.length) ops.push({ w: a[i++].raw, ok: false });
+  while (j < b.length) extra.push(b[j++].raw);
+  const okN = ops.filter(o => o.ok).length;
+  const score = a.length ? Math.round(okN / Math.max(a.length, 1) * 100) : 0;
+  return { ops, extra, score };
+}
+function diffHtml(target, said) {
+  const { ops, extra, score } = compare(target, said);
+  const cls = score >= 90 ? 'hi' : score >= 70 ? 'mid' : 'lo';
+  const msg = score >= 90 ? '완벽해요! 🎉' : score >= 70 ? '좋아요, 거의 다 왔어요' : '빨간 단어를 다시 들어보고 도전해 보세요';
+  return {
+    score,
+    html: `<div class="score ${cls}">${score}점 <span class="msg">${msg}</span></div>
+      <div class="diff">${ops.map(o => `<span class="${o.ok ? 'w-ok' : 'w-miss'}">${esc(o.w)}</span>`).join(' ')}</div>
+      ${extra.length ? `<div class="extra">추가되거나 다르게 들린 단어: <i>${esc(extra.join(' '))}</i></div>` : ''}`
+  };
+}
+
+/* ---------- Claude API (선택 기능) ---------- */
+async function claude(prompt, max = 2000) {
+  const key = store.get('apiKey', '');
+  if (!key) throw new Error('설정 탭에서 Anthropic API 키를 먼저 입력해 주세요.');
+  const r = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json', 'x-api-key': key,
+      'anthropic-version': '2023-06-01', 'anthropic-dangerous-direct-browser-access': 'true'
+    },
+    body: JSON.stringify({ model: store.get('model', 'claude-haiku-5-5'), max_tokens: max, messages: [{ role: 'user', content: prompt }] })
+  });
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error?.message || ('HTTP ' + r.status));
+  return j.content.map(c => c.text || '').join('');
+}
+
+/* ---------- 공통 UI 헬퍼 ---------- */
+const view = () => $('#view');
+function bindBlur() { document.querySelectorAll('.blur').forEach(el => el.onclick = () => el.classList.remove('blur')); }
+function rateSelect(id) {
+  const cur = S.rate ?? store.get('rate', 1);
+  return `<select id="${id}">${[0.6, 0.8, 1, 1.2].map(r => `<option value="${r}" ${r === cur ? 'selected' : ''}>${r}x</option>`).join('')}</select>`;
+}
+function bindRate(id) { const el = $('#' + id); el.onchange = () => { S.rate = +el.value; store.set('rate', S.rate); }; }
+const rate = () => S.rate ?? store.get('rate', 1);
+
+/* ---------- 따라말하기 ---------- */
+function viewShadow() {
+  const P = pool(); S.si = Math.min(S.si || 0, P.length - 1);
+  const s = P[S.si]; const best = store.get('scores', {})[s.en];
+  view().innerHTML = `
+  <div class="card">
+    <div class="meta">${esc(s.sc)} · ${S.si + 1}/${P.length}${best != null ? ` · 내 최고 ${best}점` : ''}</div>
+    <div class="en ${S.hideEn ? 'blur' : ''}">${esc(s.en)}</div>
+    <div class="ko ${S.hideKo ? 'blur' : ''}">${esc(s.ko)}</div>
+    <div class="key">핵심 표현: <b>${esc(s.key)}</b></div>
+    <div class="row">
+      <button id="play">▶ 듣기</button>
+      <button id="slow">🐢 느리게</button>
+      <button id="loop">🔁 연속 재생</button>
+      <button id="rec" class="primary">🎤 따라 말하기</button>
+    </div>
+    <div class="row opts">
+      <label><input type="checkbox" id="hideEn" ${S.hideEn ? 'checked' : ''}> 영어 가리기</label>
+      <label><input type="checkbox" id="hideKo" ${S.hideKo ? 'checked' : ''}> 한국어 가리기</label>
+      <label>속도 ${rateSelect('rate')}</label>
+    </div>
+    <div class="msg">연습 순서: ① 보면서 듣기 → ② 연속 재생을 켜고 소리와 동시에 따라 말하기 → ③ 영어를 가리고 🎤로 말해서 점수 확인</div>
+    <div id="result"></div>
+    <div class="row nav"><button id="prev">← 이전</button><button id="rand">🔀 랜덤</button><button id="next">다음 →</button></div>
+  </div>`;
+  bindBlur(); bindRate('rate');
+  $('#hideEn').onchange = e => { S.hideEn = e.target.checked; viewShadow(); };
+  $('#hideKo').onchange = e => { S.hideKo = e.target.checked; viewShadow(); };
+  $('#play').onclick = () => { stopAll(); speak(s.en, rate()); };
+  $('#slow').onclick = () => { stopAll(); speak(s.en, 0.6); };
+  $('#loop').onclick = e => {
+    const btn = e.currentTarget;
+    if (btn.classList.contains('on')) { stopAll(); btn.classList.remove('on'); btn.textContent = '🔁 연속 재생'; return; }
+    stopAll(); const tok = loopTok;
+    btn.classList.add('on'); btn.textContent = '⏹ 정지';
+    const go = () => { if (tok !== loopTok) return; speak(s.en, rate(), () => setTimeout(go, 1800)); };
+    go();
+  };
+  $('#rec').onclick = e => {
+    const btn = e.currentTarget, out = $('#result');
+    if (rec) { rec.stop(); return; }
+    stopAll();
+    btn.classList.add('on'); btn.textContent = '⏹ 말하는 중… (끝나면 클릭)';
+    rec = startRecognition({
+      onInterim: t => out.innerHTML = `<div class="result"><div class="heard">듣는 중: ${esc(t)}</div></div>`,
+      onFinal: t => {
+        const d = diffHtml(s.en, t);
+        out.innerHTML = `<div class="result"><div class="heard">인식된 내용: “${esc(t)}”</div>${d.html}</div>`;
+        const sc = store.get('scores', {}); if ((sc[s.en] ?? -1) < d.score) { sc[s.en] = d.score; store.set('scores', sc); }
+        bump('shadow');
+      },
+      onError: m => out.innerHTML = `<div class="result err">${esc(m)}</div>`,
+      onEnd: () => { rec = null; btn.classList.remove('on'); btn.textContent = '🎤 따라 말하기'; }
+    });
+  };
+  const move = d => { stopAll(); S.si = (S.si + d + P.length) % P.length; viewShadow(); };
+  $('#prev').onclick = () => move(-1); $('#next').onclick = () => move(1);
+  $('#rand').onclick = () => { stopAll(); S.si = Math.floor(Math.random() * P.length); viewShadow(); };
+}
+
+/* ---------- 리스닝 (받아쓰기) ---------- */
+function newListen(autoplay) {
+  const P = pool(); S.ls = P[Math.floor(Math.random() * P.length)]; S.lplays = 0;
+  viewListen(autoplay);
+}
+function viewListen(autoplay) {
+  if (!S.ls || !pool().some(p => p.en === S.ls.en)) { newListen(autoplay); return; }
+  const s = S.ls;
+  view().innerHTML = `
+  <div class="card">
+    <div class="meta">${esc(s.sc)} · 글자를 보지 않고 들리는 대로 받아 적어 보세요</div>
+    <div class="row">
+      <button id="play" class="primary">▶ 재생</button>
+      <button id="slow">🐢 느리게</button>
+      <label class="opts">속도 ${rateSelect('rate')}</label>
+      <span class="msg" id="plays">재생 ${S.lplays || 0}회</span>
+    </div>
+    <textarea id="ans" placeholder="들린 문장을 영어로 입력하세요" autocomplete="off" spellcheck="false"></textarea>
+    <div class="row">
+      <button id="hint">💡 첫 단어 힌트</button>
+      <button id="check" class="primary">정답 확인</button>
+      <button id="next">다음 문제 →</button>
+    </div>
+    <div id="result"></div>
+  </div>`;
+  bindRate('rate');
+  const play = r => { speak(s.en, r); S.lplays = (S.lplays || 0) + 1; $('#plays').textContent = `재생 ${S.lplays}회`; };
+  $('#play').onclick = () => play(rate());
+  $('#slow').onclick = () => play(0.6);
+  $('#hint').onclick = () => { $('#result').innerHTML = `<div class="result msg">첫 세 단어: <b>${esc(tokens(s.en).slice(0, 3).map(t => t.raw).join(' '))}</b> …</div>`; };
+  $('#check').onclick = () => {
+    const v = $('#ans').value.trim(); if (!v) return;
+    const d = diffHtml(s.en, v);
+    $('#result').innerHTML = `<div class="result">${d.html}<div class="ko">${esc(s.ko)}</div><div class="key">핵심 표현: <b>${esc(s.key)}</b></div>
+      <div><button id="again">▶ 다시 듣기</button></div></div>`;
+    $('#again').onclick = () => speak(s.en, rate());
+    bump('listen');
+  };
+  $('#next').onclick = () => { stopAll(); newListen(true); };
+  $('#ans').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('#check').click(); } });
+  if (autoplay) play(rate());
+}
+
+/* ---------- 영작 ---------- */
+function newWrite() { const P = pool(); S.ws = P[Math.floor(Math.random() * P.length)]; viewWrite(); }
+function viewWrite() {
+  if (!S.ws || !pool().some(p => p.en === S.ws.en)) { newWrite(); return; }
+  const s = S.ws;
+  view().innerHTML = `
+  <div class="card">
+    <div class="meta">${esc(s.sc)} · 한국어를 영어로 말하듯 써 보세요</div>
+    <div class="ko big">${esc(s.ko)}</div>
+    <textarea id="ans" placeholder="영어로 작성하세요" autocomplete="off" spellcheck="false"></textarea>
+    <div class="row">
+      <button id="hint">💡 힌트 (핵심 표현)</button>
+      <button id="check" class="primary">정답 비교</button>
+      <button id="ai">✨ AI 첨삭</button>
+      <button id="next">다음 문제 →</button>
+    </div>
+    <div id="result"></div>
+  </div>`;
+  $('#hint').onclick = () => { $('#result').innerHTML = `<div class="result msg">이 표현을 써 보세요: <b>${esc(s.key)}</b></div>`; };
+  $('#check').onclick = () => {
+    const v = $('#ans').value.trim(); if (!v) return;
+    const d = diffHtml(s.en, v);
+    $('#result').innerHTML = `<div class="result"><div class="msg">모범 답안과 비교한 결과예요. 표현이 달라도 뜻이 통하면 괜찮아요 — 필요하면 ✨AI 첨삭을 써 보세요.</div>${d.html}
+      <div class="key">핵심 표현: <b>${esc(s.key)}</b></div><div><button id="say">▶ 모범 답안 듣기</button></div></div>`;
+    $('#say').onclick = () => speak(s.en, rate());
+    bump('write');
+  };
+  $('#ai').onclick = async () => {
+    const v = $('#ans').value.trim(); if (!v) return;
+    const out = $('#result'); out.innerHTML = '<div class="result msg">AI가 첨삭 중…</div>';
+    try {
+      const t = await claude(`한국인 폴리머 연구자가 영어 회화 영작을 연습 중입니다.\n한국어 문장: ${s.ko}\n학습자의 영어: ${v}\n모범 답안: ${s.en}\n\n다음 형식으로 한국어로 간결하게 피드백하세요.\n1) 판정: 의미가 통하는지, 문법/자연스러움 (한 줄)\n2) 교정문: 가장 자연스러운 구어체 영어 한 문장\n3) 포인트: 고친 이유 1~2개`, 800);
+      out.innerHTML = `<div class="result fb">${esc(t)}</div>`; bump('write');
+    } catch (e) { out.innerHTML = `<div class="result err">${esc(e.message)}</div>`; }
+  };
+  $('#next').onclick = () => { stopAll(); newWrite(); };
+}
+
+/* ---------- 표현집 / 복습 ---------- */
+const INTERVALS = [0, 1, 3, 7, 14, 30];
+function viewPhrase() {
+  S.pb = S.pb || 'list';
+  view().innerHTML = `<div class="subtabs"><button data-pb="list">📖 표현 목록</button><button data-pb="review">🧠 복습 카드</button></div><div id="pbBody"></div>`;
+  document.querySelectorAll('[data-pb]').forEach(b => {
+    b.classList.toggle('active', b.dataset.pb === S.pb);
+    b.onclick = () => { stopAll(); S.pb = b.dataset.pb; viewPhrase(); };
+  });
+  S.pb === 'list' ? phraseList() : phraseReview();
+}
+function phraseList() {
+  const sid = store.get('sid', 'all');
+  const list = scenarios().filter(s => sid === 'all' || s.id === sid);
+  $('#pbBody').innerHTML = list.map(sc => `<div class="card"><h2>${sc.icon || '💬'} ${esc(sc.title)}</h2>
+    ${sc.sentences.map((x, i) => `<div class="pb"><div class="t"><div><span class="k">${esc(x.key)}</span> · ${esc(x.ko)}</div><div class="ex">${esc(x.en)}</div></div><button class="small" data-say="${esc(sc.id)}:${i}">▶</button></div>`).join('')}</div>`).join('');
+  document.querySelectorAll('[data-say]').forEach(b => b.onclick = () => {
+    const [id, i] = b.dataset.say.split(':'); speak(list.find(s => s.id === id).sentences[+i].en, rate());
+  });
+}
+function phraseReview() {
+  const cards = store.get('cards', {}); const now = Date.now();
+  const due = pool().filter(p => !cards[p.en] || cards[p.en].due <= now)
+    .sort((a, b) => (cards[a.en]?.due ?? 0) - (cards[b.en]?.due ?? 0));
+  const body = $('#pbBody');
+  if (!due.length) { body.innerHTML = `<div class="card"><h2>🎉 오늘 복습할 카드를 모두 끝냈어요!</h2><div class="msg">내일 다시 오거나 다른 상황을 선택해 보세요.</div></div>`; return; }
+  const c = due[0];
+  body.innerHTML = `<div class="card"><div class="meta">남은 카드 ${due.length}개 · ${esc(c.sc)}</div>
+    <div class="msg">영어로 먼저 소리 내어 말해 본 뒤 정답을 확인하세요.</div>
+    <div class="ko big">${esc(c.ko)}</div>
+    <div id="ansBox"><button id="show" class="primary">정답 보기</button></div></div>`;
+  $('#show').onclick = () => {
+    $('#ansBox').innerHTML = `<div class="en">${esc(c.en)}</div><div class="key">핵심 표현: <b>${esc(c.key)}</b></div>
+      <div class="row"><button id="say">▶ 듣기</button><button id="bad">😵 몰랐어요</button><button id="good" class="primary">🙂 알았어요</button></div>`;
+    speak(c.en, rate());
+    $('#say').onclick = () => speak(c.en, rate());
+    const mark = ok => {
+      const cs = store.get('cards', {}); const box = ok ? Math.min((cs[c.en]?.box ?? 0) + 1, INTERVALS.length - 1) : 0;
+      cs[c.en] = { box, due: ok ? Date.now() + INTERVALS[box] * 86400000 : Date.now() + 10 * 60000, u: Date.now() };
+      store.set('cards', cs); phraseReview();
+    };
+    $('#good').onclick = () => mark(true); $('#bad').onclick = () => mark(false);
+  };
+}
+
+/* ---------- AI 시나리오 생성 ---------- */
+function viewGen() {
+  const custom = store.get('custom', []);
+  view().innerHTML = `
+  <div class="card">
+    <h2>✨ 내 상황에 맞는 연습 문장 만들기</h2>
+    <div class="msg">원하는 상황을 적으면 Claude가 새 시나리오를 만들어 앱에 추가해 줘요. (설정 탭에 API 키 필요)</div>
+    <label class="f">상황 / 주제</label>
+    <input type="text" id="topic" style="width:100%" placeholder="예: 해외 고객사에 PP 필름 불량(겔) 클레임을 설명하는 상황">
+    <div class="grid2">
+      <div><label class="f">문장 수</label><select id="cnt" style="width:100%"><option>6</option><option selected>8</option><option>10</option><option>12</option></select></div>
+      <div><label class="f">난이도</label><select id="lvl" style="width:100%"><option value="쉬운 (짧고 단순한)">쉬움</option><option value="중간 수준의" selected>보통</option><option value="전문적인 (업무 토론 수준의)">어려움</option></select></div>
+    </div>
+    <div class="row"><button id="go" class="primary">시나리오 생성</button></div>
+    <div id="genOut"></div>
+  </div>
+  <div class="card"><h2>내가 만든 시나리오</h2>
+    ${custom.length ? custom.map(c => `<div class="pb"><div class="t"><b>${esc(c.icon || '💬')} ${esc(c.title)}</b> <span class="msg">${c.sentences.length}문장</span></div><button class="small" data-del="${esc(c.id)}">삭제</button></div>`).join('') : '<div class="msg">아직 없어요.</div>'}
+  </div>`;
+  document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => {
+    if (!confirm('이 시나리오를 삭제할까요?')) return;
+    store.set('customDeleted', [...store.get('customDeleted', []), b.dataset.del]);
+    store.set('custom', store.get('custom', []).filter(c => c.id !== b.dataset.del));
+    if (store.get('sid') === b.dataset.del) store.set('sid', 'all');
+    fillScenarioSel(); viewGen();
+  });
+  $('#go').onclick = async () => {
+    const topic = $('#topic').value.trim(); if (!topic) return;
+    const out = $('#genOut'); const btn = $('#go'); btn.disabled = true; out.innerHTML = '<div class="msg">생성 중… (10~20초)</div>';
+    try {
+      const n = $('#cnt').value, lvl = $('#lvl').value;
+      const t = await claude(`I am a Korean polymer (polypropylene) researcher who sometimes travels abroad for work. Create a spoken-English practice scenario about: "${topic}".
+Write ${n} ${lvl} natural spoken sentences that I would really say or hear in this situation (a mix of questions, answers and useful reactions). Each sentence should be 6-18 words.
+Return ONLY valid JSON, no markdown, in this exact shape:
+{"title":"짧은 한국어 제목","icon":"one emoji","sentences":[{"en":"English sentence","ko":"자연스러운 한국어 번역","key":"reusable chunk copied EXACTLY from the English sentence (2-6 words)"}]}`, 3000);
+      const j = JSON.parse(t.slice(t.indexOf('{'), t.lastIndexOf('}') + 1));
+      const sentences = (j.sentences || []).filter(x => x.en && x.ko).map(x => ({ en: x.en.trim(), ko: x.ko.trim(), key: x.key && x.en.includes(x.key) ? x.key : x.en.split(' ').slice(0, 3).join(' ') }));
+      if (!sentences.length) throw new Error('문장을 만들지 못했어요. 다시 시도해 주세요.');
+      const sc = { id: 'c' + Date.now(), icon: j.icon || '💬', title: j.title || topic.slice(0, 20), sentences };
+      store.set('custom', [...store.get('custom', []), sc]);
+      store.set('sid', sc.id); fillScenarioSel();
+      out.innerHTML = `<div class="result"><b>✅ “${esc(sc.title)}” ${sentences.length}문장 추가 완료!</b> 상단 상황 선택에서 바로 연습할 수 있어요.</div>`;
+      setTimeout(viewGen, 1500);
+    } catch (e) { out.innerHTML = `<div class="result err">${esc(e.message)}</div>`; }
+    btn.disabled = false;
+  };
+}
+
+/* ---------- 설정 ---------- */
+function viewSettings() {
+  view().innerHTML = `
+  ${Cloud.enabled ? `<div class="card"><h2>👤 계정</h2>
+    <div>${esc(Cloud.nickname || '로그인됨')}님으로 로그인되어 있어요.</div>
+    <div class="msg" id="syncMsg">${Cloud.lastSync ? '마지막 동기화: ' + new Date(Cloud.lastSync).toLocaleTimeString('ko-KR') : '기록은 로그인한 계정에 저장되어 PC와 폰이 함께 쓰여요.'}${Cloud.lastError ? '<br><span class="err">' + esc(Cloud.lastError) + '</span>' : ''}</div>
+    <div class="row"><button id="syncNow">지금 동기화</button><button id="logout">로그아웃</button></div>
+  </div>` : ''}
+  <div class="card"><h2>🔊 음성</h2>
+    <label class="f">영어 목소리 (미국·영국·호주 등 다양하게 들어 보세요)</label>
+    <select id="voice" style="width:100%"><option value="">자동 선택 (${esc(bestVoice()?.name || '기본')})</option>${voices.map(v => `<option value="${esc(v.name)}" ${v.name === store.get('voice', '') ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}</select>
+    <div class="row"><button id="test">▶ 미리 듣기</button></div>
+    <label class="f">기본 재생 속도</label>${rateSelect('rate')}
+  </div>
+  <div class="card"><h2>🔑 Claude API (AI 생성·첨삭용, 선택)</h2>
+    <div class="msg">키는 이 브라우저(localStorage)에만 저장되고, 요청은 브라우저에서 Anthropic으로 직접 전송돼요. 개인 PC에서만 사용하세요.</div>
+    <label class="f">API 키</label><input type="password" id="key" style="width:100%" value="${esc(store.get('apiKey', ''))}" placeholder="sk-ant-...">
+    <label class="f">모델</label><input type="text" id="model" style="width:100%" value="${esc(store.get('model', 'claude-haiku-5-5'))}">
+    <div class="row"><button id="save" class="primary">저장</button><span id="saved" class="msg"></span></div>
+  </div>
+  <div class="card"><h2>🗂️ 데이터</h2>
+    <div class="row"><button id="export">내보내기(JSON)</button><button id="reset">진도 초기화</button></div>
+  </div>`;
+  bindRate('rate');
+  if (Cloud.enabled) {
+    $('#syncNow').onclick = async () => { $('#syncMsg').textContent = '동기화 중…'; const ok = await Cloud.sync(); $('#syncMsg').innerHTML = ok ? '동기화 완료 ✓' : '<span class="err">동기화 실패: ' + esc(Cloud.lastError) + '</span>'; };
+    $('#logout').onclick = () => { if (confirm('로그아웃할까요?')) Cloud.signOut(); };
+  }
+  $('#voice').onchange = e => store.set('voice', e.target.value);
+  $('#test').onclick = () => speak('Nice to meet you. I work on polypropylene film.', rate());
+  $('#save').onclick = () => { store.set('apiKey', $('#key').value.trim()); store.set('model', $('#model').value.trim() || 'claude-haiku-5-5'); $('#saved').textContent = '저장됨 ✓'; };
+  $('#export').onclick = () => {
+    const data = {}; Object.keys(localStorage).filter(k => k.startsWith('ec:') && k !== 'ec:apiKey').forEach(k => data[k] = localStorage.getItem(k));
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' }));
+    a.download = 'english-coach-backup.json'; a.click();
+  };
+  $('#reset').onclick = () => { if (confirm('점수·복습 카드·연습 기록을 초기화할까요? (직접 만든 시나리오는 유지)')) { ['scores', 'cards', 'stats'].forEach(k => localStorage.removeItem('ec:' + k)); renderStats(); if (Cloud.enabled) Cloud.resetRemote(); } };
+}
+
+/* ---------- 홈 (달력) ---------- */
+function viewHome() {
+  const st = store.get('stats', {});
+  const now = new Date();
+  S.cal = S.cal || { y: now.getFullYear(), m: now.getMonth() };
+  S.calSel = S.calSel || today();
+  const { y, m } = S.cal;
+  const lead = new Date(y, m, 1).getDay(), days = new Date(y, m + 1, 0).getDate();
+  const key = d => today(new Date(y, m, d));
+  let monthDays = 0, monthCount = 0;
+  for (let d = 1; d <= days; d++) { const n = dayTotal(st[key(d)]); if (n) { monthDays++; monthCount += n; } }
+  const allDays = Object.keys(st).filter(k => dayTotal(st[k])).length;
+  const cells = [];
+  for (let i = 0; i < lead; i++) cells.push('<span class="day blank"></span>');
+  for (let d = 1; d <= days; d++) {
+    const k = key(d), n = dayTotal(st[k]);
+    const av = n && Cloud.enabled && Cloud.avatar ? `<img class="av" src="${esc(Cloud.avatar)}" alt="" referrerpolicy="no-referrer" draggable="false">` : '';
+    cells.push(`<button class="day ${n ? 'done' : ''} ${av ? 'hasav' : ''} ${k === today() ? 'today' : ''} ${k === S.calSel ? 'sel' : ''} ${k > today() ? 'future' : ''}" data-d="${k}">${av}<span class="dn">${d}</span>${n ? '<span class="chk">✓</span>' : ''}</button>`);
+  }
+  const sel = st[S.calSel] || {};
+  const selN = dayTotal(sel);
+  view().innerHTML = `
+  <div class="card">
+    ${Cloud.enabled && Cloud.nickname ? `<div class="msg" style="margin-bottom:10px">${esc(Cloud.nickname)}님, 오늘도 한 문장!</div>` : ''}
+    <div class="homesum">
+      <div><b>${streakOf(st)}</b><span>연속 일수</span></div>
+      <div><b>${monthDays}</b><span>이번 달 공부한 날</span></div>
+      <div><b>${allDays}</b><span>전체 공부한 날</span></div>
+    </div>
+    <div class="calhead">
+      <button id="prevM" class="small">‹</button>
+      <h2>${y}년 ${m + 1}월</h2>
+      <button id="nextM" class="small">›</button>
+      <button id="todayM" class="small">오늘</button>
+    </div>
+    <div class="cal">
+      ${['일', '월', '화', '수', '목', '금', '토'].map((w, i) => `<span class="dow ${i === 0 ? 'sun' : ''}">${w}</span>`).join('')}
+      ${cells.join('')}
+    </div>
+    <div class="daydetail">
+      <b>${esc(S.calSel.replace(/-/g, '.'))}</b> ·
+      ${selN ? `따라말하기 ${sel.shadow || 0}회 · 리스닝 ${sel.listen || 0}회 · 영작 ${sel.write || 0}회` : '<span class="msg">연습 기록이 없어요</span>'}
+      ${monthCount ? `<div class="msg">이번 달 총 ${monthCount}회 연습</div>` : ''}
+    </div>
+  </div>`;
+  const shift = d => { const t = new Date(y, m + d, 1); S.cal = { y: t.getFullYear(), m: t.getMonth() }; viewHome(); };
+  $('#prevM').onclick = () => shift(-1); $('#nextM').onclick = () => shift(1);
+  $('#todayM').onclick = () => { S.cal = null; S.calSel = today(); viewHome(); };
+  document.querySelectorAll('.day[data-d]').forEach(b => b.onclick = () => { S.calSel = b.dataset.d; viewHome(); });
+  // 사진을 못 불러오면 기존 ✓ 표시로 대체
+  document.querySelectorAll('.day img.av').forEach(im => im.onerror = () => { im.parentElement.classList.remove('hasav'); im.remove(); });
+}
+
+/* ---------- 라우팅 ---------- */
+const VIEWS = { home: viewHome, shadow: viewShadow, listen: () => viewListen(true), write: viewWrite, phrase: viewPhrase, gen: viewGen, settings: viewSettings };
+function go(tab) {
+  stopAll(); store.set('tab', tab);
+  $('.scenario').hidden = tab === 'home';
+  document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  if (tab === 'listen') { S.ls = null; newListen(true); } else VIEWS[tab]();
+  window.scrollTo(0, 0);
+}
+function fillScenarioSel() {
+  const sel = $('#scenarioSel'); const cur = store.get('sid', 'all');
+  sel.innerHTML = `<option value="all">전체 섞어서</option>` + scenarios().map(s => `<option value="${esc(s.id)}" ${s.id === cur ? 'selected' : ''}>${esc(s.icon || '💬')} ${esc(s.title)}</option>`).join('');
+  sel.value = cur;
+}
+$('#scenarioSel').onchange = e => { store.set('sid', e.target.value); S.si = 0; S.ls = null; S.ws = null; go(store.get('tab', 'shadow')); };
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => go(b.dataset.tab));
+fillScenarioSel(); renderStats();
+// ---------- 오른쪽 위: 로그인됨 표시 + 로그아웃 ----------
+function renderMe() {
+  const wrap = $('#meWrap'), btn = $('#me'), menu = $('#meMenu');
+  if (!Cloud.enabled) { wrap.hidden = true; return; }
+  const name = Cloud.nickname || '로그인됨', av = Cloud.avatar;
+  btn.innerHTML = (av ? `<img src="${esc(av)}" alt="" referrerpolicy="no-referrer" draggable="false">` : `<span class="ini">${esc(name.trim().charAt(0) || '👤')}</span>`)
+    + '<span class="dot"></span><span class="nm">' + esc(name) + '</span>';
+  const im = btn.querySelector('img');
+  if (im) im.onerror = () => { im.outerHTML = `<span class="ini">${esc(name.trim().charAt(0) || '👤')}</span>`; };
+  menu.innerHTML = `<div class="who"><b>${esc(name)}</b>님<br><span class="on">● 로그인됨</span></div><button id="meOut" class="small">로그아웃</button>`;
+  $('#meOut').onclick = () => { menu.hidden = true; if (confirm('로그아웃할까요?')) Cloud.signOut(); };
+  btn.onclick = e => { e.stopPropagation(); menu.hidden = !menu.hidden; btn.setAttribute('aria-expanded', String(!menu.hidden)); };
+  wrap.hidden = false;
+}
+document.addEventListener('click', e => { const m = $('#meMenu'); if (m && !m.hidden && !e.target.closest('#meWrap')) { m.hidden = true; $('#me').setAttribute('aria-expanded', 'false'); } });
+// 호스팅(Netlify 무료 플랜)이 오른쪽 아래에 붙이는 배지에 하단 탭이 가려지지 않도록,
+// 배지가 있으면 그 높이만큼 탭바를 위로 올림 (다른 곳에 올리면 배지가 없어 자동으로 0)
+(function watchHostBadge() {
+  const set = () => { const f = document.getElementById('nl-badge-frame'); document.body.style.setProperty('--nlb', (f ? Math.ceil(f.getBoundingClientRect().height) : 0) + 'px'); };
+  set(); let n = 0; const t = setInterval(() => { set(); if (++n > 20) clearInterval(t); }, 500);
+  window.addEventListener('resize', set);
+})();
+// ---------- 시작: 로그인 확인 후 홈(달력)으로 ----------
+let started = false;
+function startApp() {
+  if (started) return; started = true;
+  document.body.classList.remove('gated'); $('#gate').hidden = true;
+  fillScenarioSel(); renderStats(); renderMe(); go('home');
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if (Cloud.enabled) {
+    Cloud.onChange = () => { renderStats(); renderMe(); if (store.get('tab', 'home') === 'home') viewHome(); };
+    Cloud.sync();
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') Cloud.sync(); });
+  }
+}
+function showGate(st) {
+  document.body.classList.add('gated');
+  const g = $('#gate'); g.hidden = false;
+  const name = esc(Cloud.nickname || '');
+  const logout = `<button id="gLogout" class="linkbtn">다른 계정으로 로그인 / 로그아웃</button>`;
+  if (st.status === 'signedOut') {
+    g.innerHTML = `<div class="gatecard"><div class="gatelogo">🗣️</div><h1>심소영작</h1>
+      <p>초대받은 분만 사용할 수 있어요.<br>카카오 계정으로 로그인해 주세요.</p>
+      <button id="kakao" class="kakao"><span>💬</span> 카카오로 시작하기</button><div class="msg err" id="gmsg"></div></div>`;
+    $('#kakao').onclick = async () => { try { await Cloud.signIn(); } catch (e) { $('#gmsg').textContent = '로그인을 시작하지 못했어요: ' + e.message; } };
+  } else if (st.status === 'pending') {
+    g.innerHTML = `<div class="gatecard"><div class="gatelogo">⏳</div><h1>승인을 기다리고 있어요</h1>
+      <p>${name ? name + '님, ' : ''}로그인은 완료되었어요.<br>관리자가 승인하면 바로 사용할 수 있어요.</p>
+      <button id="gRecheck" class="primary">승인 확인</button><div class="msg" id="gmsg"></div>${logout}</div>`;
+    $('#gRecheck').onclick = async () => { $('#gmsg').textContent = '확인 중…'; const s2 = await Cloud.checkApproval(); if (s2.status === 'ready') startApp(); else if (s2.status === 'pending') $('#gmsg').textContent = '아직 승인되지 않았어요.'; else showGate(s2); };
+    $('#gLogout').onclick = () => Cloud.signOut();
+  } else {
+    g.innerHTML = `<div class="gatecard"><div class="gatelogo">⚠️</div><h1>연결에 문제가 있어요</h1>
+      <p class="err">${esc(st.message || '알 수 없는 오류')}</p>
+      <button id="gRetry" class="primary">다시 시도</button>${logout}</div>`;
+    $('#gRetry').onclick = () => location.reload();
+    $('#gLogout').onclick = () => Cloud.signOut();
+  }
+}
+(async () => {
+  const st = await Cloud.init();
+  if (st.status === 'local' || st.status === 'ready') startApp(); else showGate(st);
+})();
+})();
