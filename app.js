@@ -202,7 +202,7 @@ function viewShadow() {
     <div class="meta">${esc(s.sc)} · ${S.si + 1}/${P.length}${best != null ? ` · 내 최고 ${best}점` : ''}</div>
     <div class="en ${S.hideEn ? 'blur' : ''}">${esc(s.en)}</div>
     <div class="ko ${S.hideKo ? 'blur' : ''}">${esc(s.ko)}</div>
-    ${S.hintFor === s.en ? `<div class="key">핵심 표현: <b>${esc(s.key)}</b></div>` : `<div class="key"><button id="hintBtn">💡 힌트 (핵심 표현 보기)</button></div>`}
+    <div class="key">핵심 표현: <b>${esc(s.key)}</b></div>
     <div class="row">
       <button id="play">▶ 듣기</button>
       <button id="slow">🐢 느리게</button>
@@ -219,7 +219,6 @@ function viewShadow() {
     <div class="row nav"><button id="prev">← 이전</button><button id="rand">🔀 랜덤</button><button id="next">다음 →</button></div>
   </div>`;
   bindBlur(); bindRate('rate');
-  if ($('#hintBtn')) $('#hintBtn').onclick = () => { S.hintFor = s.en; viewShadow(); };
   $('#hideEn').onchange = e => { S.hideEn = e.target.checked; viewShadow(); };
   $('#hideKo').onchange = e => { S.hideKo = e.target.checked; viewShadow(); };
   $('#play').onclick = () => { stopAll(); speak(s.en, rate()); };
