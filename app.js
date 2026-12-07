@@ -190,6 +190,10 @@ function bindRate(id) { const el = $('#' + id); el.onchange = () => { S.rate = +
 const rate = () => S.rate ?? store.get('rate', 1);
 
 /* ---------- 따라말하기 ---------- */
+// 따라말하기 진도: 시나리오별로 '여기까지 했다' 위치를 저장하고, 다시 들어오면 그 다음 문장부터 보여줌
+const posAll = () => store.get('pos', {});
+function markDone(i) { const p = posAll(); p[store.get('sid', 'all')] = i; store.set('pos', p); }
+function resumeIdx() { const n = pool().length; const d = posAll()[store.get('sid', 'all')]; return d == null || !n ? 0 : (d + 1) % n; }
 function viewShadow() {
   const P = pool(); S.si = Math.min(S.si || 0, P.length - 1);
   const s = P[S.si]; const best = store.get('scores', {})[s.en];
@@ -238,13 +242,14 @@ function viewShadow() {
         const d = diffHtml(s.en, t);
         out.innerHTML = `<div class="result"><div class="heard">인식된 내용: “${esc(t)}”</div>${d.html}</div>`;
         const sc = store.get('scores', {}); if ((sc[s.en] ?? -1) < d.score) { sc[s.en] = d.score; store.set('scores', sc); }
+        markDone(S.si);
         bump('shadow');
       },
       onError: m => out.innerHTML = `<div class="result err">${esc(m)}</div>`,
       onEnd: () => { rec = null; btn.classList.remove('on'); btn.textContent = '🎤 따라 말하기'; }
     });
   };
-  const move = d => { stopAll(); S.si = (S.si + d + P.length) % P.length; viewShadow(); };
+  const move = d => { stopAll(); if (d > 0) markDone(S.si); S.si = (S.si + d + P.length) % P.length; viewShadow(); };
   $('#prev').onclick = () => move(-1); $('#next').onclick = () => move(1);
   $('#rand').onclick = () => { stopAll(); S.si = Math.floor(Math.random() * P.length); viewShadow(); };
 }
@@ -557,7 +562,9 @@ function viewHome() {
 
 const VIEWS = { home: viewHome, shadow: viewShadow, listen: () => viewListen(true), write: viewWrite, phrase: viewPhrase, gen: viewGen, settings: viewSettings };
 function go(tab) {
-  stopAll(); store.set('tab', tab);
+  stopAll();
+  if (tab === 'shadow' && (S.si == null || store.get('tab', 'shadow') !== 'shadow')) S.si = resumeIdx();
+  store.set('tab', tab);
   $('.scenario').hidden = tab === 'home';
   document.querySelectorAll('[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
   if (tab === 'listen') { S.ls = null; newListen(true); } else VIEWS[tab]();
@@ -568,7 +575,7 @@ function fillScenarioSel() {
   sel.innerHTML = `<option value="all">전체 섞어서</option>` + scenarios().map(s => `<option value="${esc(s.id)}" ${s.id === cur ? 'selected' : ''}>${esc(s.icon || '💬')} ${esc(s.title)}</option>`).join('');
   sel.value = cur;
 }
-$('#scenarioSel').onchange = e => { store.set('sid', e.target.value); S.si = 0; S.ls = null; S.ws = null; go(store.get('tab', 'shadow')); };
+$('#scenarioSel').onchange = e => { store.set('sid', e.target.value); S.si = resumeIdx(); S.ls = null; S.ws = null; go(store.get('tab', 'shadow')); };
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => go(b.dataset.tab));
 fillScenarioSel(); renderStats();
 // ---------- 오른쪽 위: 로그인됨 표시 + 로그아웃 ----------
