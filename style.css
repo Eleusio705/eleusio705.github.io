@@ -136,7 +136,9 @@ label.chk input{width:18px;height:18px}
 body.gated header,body.gated main{display:none}
 body.gated{padding-bottom:0}
 #gate[hidden]{display:none}
-#gate{min-height:100vh;min-height:100dvh;box-sizing:border-box;display:flex;align-items:center;justify-content:center;padding:20px}
+#gate{height:100vh;height:100dvh;box-sizing:border-box;display:flex;padding:20px;overflow:auto;overscroll-behavior:none}
+.gatecard{margin:auto}   /* 화면보다 작으면 정중앙, 크면 스크롤 */
+body.gated{overflow:hidden}
 .gatecard{background:#fff;border:1px solid var(--line);border-radius:18px;padding:32px 24px;max-width:360px;width:100%;text-align:center}
 .gatecard h1{font-size:22px;margin:6px 0 10px}
 .gatecard p{color:var(--sub);font-size:15px;margin:0 0 20px}
