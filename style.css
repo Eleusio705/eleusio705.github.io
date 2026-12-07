@@ -114,6 +114,11 @@ nav i{font-style:normal;margin-right:4px}
 .day .avs{position:absolute;inset:2px;display:flex;gap:2px;border-radius:8px;overflow:hidden}
 .day .avs img,.day .avs .ini{flex:1;min-width:0;height:100%;object-fit:cover;font-size:13px}
 .drow{margin-top:4px;font-size:14px}
+/* ---------- 인트로 송 ---------- */
+label.chk{display:flex;align-items:center;gap:8px;margin:4px 0 8px;font-size:15px}
+label.chk input{width:18px;height:18px}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + var(--nlb,0px) + env(safe-area-inset-bottom));z-index:40;max-width:calc(100% - 32px);padding:10px 16px;border-radius:999px;background:rgba(31,36,48,.92);color:#fff;font-size:14px;box-shadow:0 6px 20px rgba(0,0,0,.25)}
+@media(min-width:641px){.toast{bottom:24px}}
 /* ---------- 오른쪽 위: 로그인됨 표시 ---------- */
 .me-wrap{position:relative;flex:none}
 .me{position:relative;display:flex;align-items:center;gap:6px;padding:2px 4px 2px 2px;min-height:0;border:1px solid var(--line);border-radius:999px;background:#fff;cursor:pointer}

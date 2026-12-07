@@ -40,6 +40,41 @@ function renderStats() {
   $('#stats').textContent = `오늘 ${dayTotal(st[today()])}회 · 연속 ${streakOf(st)}일`;
 }
 
+/* ---------- 인트로 송 ---------- */
+// 파일은 audio/ 폴더에 넣고 이름만 여기에 맞추면 돼요. (파일이 없으면 조용히 건너뜀)
+const INTRO_SRC = 'audio/intro.m4a';
+let introAudio = null, introToast = null;
+const introOn = () => store.get('intro', true) !== false;
+function stopIntro() {
+  if (introAudio) { try { introAudio.pause(); } catch { /* 무시 */ } }
+  hideIntroToast();
+}
+function hideIntroToast() { if (introToast) { introToast.remove(); introToast = null; } }
+function playIntro(manual) {
+  if (!manual && (!introOn() || sessionStorage.getItem('ec:introDone'))) return;
+  if (!introAudio) { introAudio = new Audio(INTRO_SRC); introAudio.preload = 'auto'; introAudio.volume = 0.85; }
+  const a = introAudio;
+  a.onerror = () => { hideIntroToast(); };   // 파일이 없거나 재생할 수 없으면 무시
+  a.currentTime = 0;
+  const p = a.play();
+  if (p && p.catch) p.catch(() => {
+    // 브라우저가 소리 자동재생을 막은 경우: 화면을 처음 누를 때 재생
+    if (manual) return;
+    showIntroToast();
+    const go = () => { document.removeEventListener('pointerdown', go, true); document.removeEventListener('keydown', go, true); hideIntroToast(); if (!sessionStorage.getItem('ec:introDone')) playIntro(true); };
+    document.addEventListener('pointerdown', go, true); document.addEventListener('keydown', go, true);
+  });
+  a.onplaying = () => { sessionStorage.setItem('ec:introDone', '1'); hideIntroToast(); };
+}
+function showIntroToast() {
+  if (introToast) return;
+  introToast = document.createElement('div'); introToast.className = 'toast';
+  introToast.textContent = '🎵 화면을 한 번 누르면 인트로 송이 재생돼요';
+  document.body.appendChild(introToast);
+  setTimeout(hideIntroToast, 9000);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && introAudio) introAudio.pause(); });
+
 /* ---------- 음성 합성 (듣기) ---------- */
 let voices = [];
 // macOS의 효과음용(속삭임·로봇 등) 목소리는 제외
@@ -55,6 +90,7 @@ function bestVoice() {
 }
 if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
 function speak(text, rate = 1, onend) {
+  stopIntro();
   if (!('speechSynthesis' in window)) { alert('이 브라우저는 음성 합성을 지원하지 않아요. Chrome을 사용해 주세요.'); return; }
   speechSynthesis.cancel();
   const u = new SpeechSynthesisUtterance(text);
@@ -73,6 +109,7 @@ function stopAll() {
 
 /* ---------- 음성 인식 (말하기) ---------- */
 function startRecognition({ onInterim, onFinal, onError, onEnd }) {
+  stopIntro();
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { onError('이 브라우저는 음성 인식을 지원하지 않아요. Chrome 또는 Edge를 사용해 주세요.'); return null; }
   const r = new SR();
@@ -396,6 +433,11 @@ function viewSettings() {
     <div class="msg" id="syncMsg">${Cloud.lastSync ? '마지막 동기화: ' + new Date(Cloud.lastSync).toLocaleTimeString('ko-KR') : '기록은 로그인한 계정에 저장되어 PC와 폰이 함께 쓰여요.'}${Cloud.lastError ? '<br><span class="err">' + esc(Cloud.lastError) + '</span>' : ''}</div>
     <div class="row"><button id="syncNow">지금 동기화</button><button id="logout">로그아웃</button></div>
   </div>` : ''}
+  <div class="card"><h2>🎵 인트로 송</h2>
+    <label class="chk"><input type="checkbox" id="introOn" ${introOn() ? 'checked' : ''}> 앱을 열 때 자동으로 재생</label>
+    <div class="row"><button id="introTest">▶ 지금 들어보기</button><button id="introStop">■ 멈추기</button></div>
+    <div class="msg">모바일 브라우저는 소리 자동재생을 막는 경우가 있어요. 그땐 화면을 한 번 누르면 재생돼요. 홈 화면에 추가한 앱에서는 대부분 바로 재생돼요.</div>
+  </div>
   <div class="card"><h2>🔊 음성</h2>
     <label class="f">영어 목소리 (미국·영국·호주 등 다양하게 들어 보세요)</label>
     <select id="voice" style="width:100%"><option value="">자동 선택 (${esc(bestVoice()?.name || '기본')})</option>${voices.map(v => `<option value="${esc(v.name)}" ${v.name === store.get('voice', '') ? 'selected' : ''}>${esc(v.name)} (${esc(v.lang)})</option>`).join('')}</select>
@@ -412,6 +454,9 @@ function viewSettings() {
     <div class="row"><button id="export">내보내기(JSON)</button><button id="reset">진도 초기화</button></div>
   </div>`;
   bindRate('rate');
+  $('#introOn').onchange = e => store.set('intro', e.target.checked);
+  $('#introTest').onclick = () => playIntro(true);
+  $('#introStop').onclick = stopIntro;
   if (Cloud.enabled) {
     $('#syncNow').onclick = async () => { $('#syncMsg').textContent = '동기화 중…'; const ok = await Cloud.sync(); $('#syncMsg').innerHTML = ok ? '동기화 완료 ✓' : '<span class="err">동기화 실패: ' + esc(Cloud.lastError) + '</span>'; };
     $('#logout').onclick = () => { if (confirm('로그아웃할까요?')) Cloud.signOut(); };
@@ -556,6 +601,7 @@ function startApp() {
   if (started) return; started = true;
   document.body.classList.remove('gated'); $('#gate').hidden = true;
   fillScenarioSel(); renderStats(); renderMe(); go('home');
+  playIntro();
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
   if (Cloud.enabled) {
     Cloud.onChange = () => { renderStats(); renderMe(); if (store.get('tab', 'home') === 'home') viewHome(); };
