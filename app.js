@@ -111,11 +111,12 @@ function startRecognition({ onInterim, onFinal, onError, onEnd }) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!SR) { onError('이 브라우저는 음성 인식을 지원하지 않아요. Chrome 또는 Edge를 사용해 주세요.'); return null; }
   // 천천히 말하다 잠깐 쉬어도 끊기지 않도록: 브라우저가 침묵으로 인식을 끝내면 자동으로 이어서 듣고,
-  // 사용자가 직접 멈추거나(⏹) 오래 침묵(약 12초)하거나 최대 90초가 되면 종료한다.
-  const MAX_MS = 90000, IDLE_MS = 12000;
+  // 사용자가 직접 멈추거나(⏹) 오래 침묵(약 6초)하거나 최대 90초가 되면 종료한다.
+  const MAX_MS = 90000, IDLE_MS = 6000;
   let acc = '', cur = '', stopped = false, fatal = false, cr = null, lastVoice = Date.now(); const t0 = Date.now();
   const full = () => (acc + ' ' + cur).trim();
-  const finish = () => { if (stopped === 'done') return; stopped = 'done'; onEnd && onEnd(); const t = full(); if (t) onFinal(t); };
+  let idleTimer = null;
+  const finish = () => { if (stopped === 'done') return; stopped = 'done'; clearInterval(idleTimer); onEnd && onEnd(); const t = full(); if (t) onFinal(t); };
   const begin = () => {
     const r = new SR(); cr = r;
     r.lang = 'en-US'; r.interimResults = true; r.maxAlternatives = 1; r.continuous = true;
@@ -138,6 +139,8 @@ function startRecognition({ onInterim, onFinal, onError, onEnd }) {
     r.start();
   };
   try { begin(); } catch (err) { onError('음성 인식을 시작하지 못했어요: ' + err.message); return null; }
+  // 브라우저가 끝내기를 기다리지 않고, 마지막 목소리 이후 IDLE_MS 가 지나면 정확히 그 시점에 종료
+  idleTimer = setInterval(() => { if (!stopped && Date.now() - lastVoice > IDLE_MS) { stopped = true; try { cr.stop(); } catch { finish(); } } }, 500);
   return {
     stop() { stopped = true; try { cr.stop(); } catch { finish(); } },
     abort() { stopped = 'done'; try { cr.abort(); } catch {} }
