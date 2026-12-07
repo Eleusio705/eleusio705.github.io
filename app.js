@@ -61,15 +61,17 @@ function playIntro(manual) {
     // 브라우저가 소리 자동재생을 막은 경우: 화면을 처음 누를 때 재생
     if (manual) return;
     showIntroToast();
-    const go = () => { document.removeEventListener('pointerdown', go, true); document.removeEventListener('keydown', go, true); hideIntroToast(); if (!sessionStorage.getItem('ec:introDone')) playIntro(true); };
-    document.addEventListener('pointerdown', go, true); document.addEventListener('keydown', go, true);
+    // 터치는 손가락을 뗄 때(pointerup/touchend/click) 비로소 '사용자 조작'으로 인정되므로 그때 재생
+    const EV = ['pointerup', 'touchend', 'click', 'keydown'];
+    const go = () => { EV.forEach(t => document.removeEventListener(t, go, true)); hideIntroToast(); if (!sessionStorage.getItem('ec:introDone')) playIntro(true); };
+    EV.forEach(t => document.addEventListener(t, go, true));
   });
   a.onplaying = () => { sessionStorage.setItem('ec:introDone', '1'); hideIntroToast(); };
 }
 function showIntroToast() {
   if (introToast) return;
   introToast = document.createElement('div'); introToast.className = 'toast';
-  introToast.textContent = '🎵 화면을 한 번 누르면 인트로 송이 재생돼요';
+  introToast.textContent = '🎵 화면을 한 번 터치하면 인트로 송이 재생돼요';
   document.body.appendChild(introToast);
   setTimeout(hideIntroToast, 9000);
 }
