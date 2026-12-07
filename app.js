@@ -69,11 +69,7 @@ function playIntro(manual) {
   a.onplaying = () => { sessionStorage.setItem('ec:introDone', '1'); hideIntroToast(); };
 }
 function showIntroToast() {
-  if (introToast) return;
-  introToast = document.createElement('div'); introToast.className = 'toast';
-  introToast.textContent = '🎵 화면을 한 번 터치하면 인트로 송이 재생돼요';
-  document.body.appendChild(introToast);
-  setTimeout(hideIntroToast, 9000);
+  // 안내 팝업 없음: 자동재생이 막히면 조용히 대기했다가 첫 터치에 재생
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && introAudio) introAudio.pause(); });
 
